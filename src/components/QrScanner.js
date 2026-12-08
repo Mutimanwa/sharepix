@@ -1,10 +1,20 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, BackHandler, Platform } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  BackHandler,
+  Platform,
+  AppState,
+  Linking,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { CameraView, getCameraPermissionsAsync, useCameraPermissions } from 'expo-camera';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { QrCodeIcon } from '@hugeicons/core-free-icons';
 import { colors } from '../theme';
+import { getCameraPermissionAction, shouldRequestCameraPermission } from './cameraPermission';
 
 /**
  * Scanner QR global.
@@ -32,23 +42,34 @@ export function useQrScanner() {
 
 export function QrScannerProvider({ children }) {
   const [permission, requestPermission] = useCameraPermissions();
+  const [currentPermission, setCurrentPermission] = useState(permission);
+  // Keep the hook's result and a fresh check made after returning from Settings.
+  useEffect(() => setCurrentPermission(permission), [permission]);
+
+  const refreshPermission = useCallback(async () => {
+    const result = await getCameraPermissionsAsync();
+    setCurrentPermission(result);
+    return result;
+  }, []);
+
+  const askForPermission = useCallback(async () => {
+    const result = await requestPermission();
+    setCurrentPermission(result);
+    return result;
+  }, [requestPermission]);
+
   // `session` : null = fermé. Sinon { onScan } où onScan(data) renvoie true
   // quand le code a été accepté (l'overlay se ferme) et false sinon.
   const [session, setSession] = useState(null);
 
   const close = useCallback(() => setSession(null), []);
 
-  const openScanner = useCallback(
-    async ({ onScan } = {}) => {
-      if (!permission?.granted) {
-        const res = await requestPermission();
-        if (!res.granted) return false;
-      }
-      setSession({ onScan });
-      return true;
-    },
-    [permission, requestPermission]
-  );
+  // L'autorisation est demandée depuis l'écran du scanner, au moment où
+  // l'utilisateur a choisi de scanner. Le refus reste donc explicable ici.
+  const openScanner = useCallback(async ({ onScan } = {}) => {
+    setSession({ onScan });
+    return true;
+  }, []);
 
   const value = useMemo(() => ({ openScanner, closeScanner: close }), [openScanner, close]);
 
@@ -60,8 +81,9 @@ export function QrScannerProvider({ children }) {
           <ScannerOverlay
             onClose={close}
             onScan={session.onScan}
-            permissionGranted={Boolean(permission?.granted)}
-            requestPermission={requestPermission}
+            permission={currentPermission}
+            requestPermission={askForPermission}
+            refreshPermission={refreshPermission}
           />
         ) : null}
       </View>
@@ -69,10 +91,46 @@ export function QrScannerProvider({ children }) {
   );
 }
 
-function ScannerOverlay({ onClose, onScan, permissionGranted, requestPermission }) {
+function ScannerOverlay({ onClose, onScan, permission, requestPermission, refreshPermission }) {
   const insets = useSafeAreaInsets();
   const handled = useRef(false);
+  const initialRequestStarted = useRef(false);
   const [error, setError] = useState(null);
+  const permissionGranted = Boolean(permission?.granted);
+  const permissionAction = getCameraPermissionAction(permission);
+
+  // L'ouverture du scanner suit le geste explicite de l'utilisateur. Si le
+  // système n'a pas encore bloqué les demandes, déclencher ici son dialogue.
+  useEffect(() => {
+    if (initialRequestStarted.current || !shouldRequestCameraPermission(permission)) return;
+    initialRequestStarted.current = true;
+    requestPermission().catch((e) => setError(e?.message || 'Impossible de demander l’accès à la caméra.'));
+  }, [permission, requestPermission]);
+
+  // Android/iOS reviennent parfois avec l'état permission initial en mémoire.
+  // Relire l'autorisation au retour des réglages pour monter la caméra sans
+  // obliger l'utilisateur à fermer puis rouvrir le scanner.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        refreshPermission().catch((e) => setError(e?.message || 'Impossible de vérifier l’accès à la caméra.'));
+      }
+    });
+    return () => sub.remove();
+  }, [refreshPermission]);
+
+  const handlePermissionAction = async () => {
+    setError(null);
+    try {
+      if (permissionAction === 'settings') {
+        await Linking.openSettings();
+      } else {
+        await requestPermission();
+      }
+    } catch (e) {
+      setError(e?.message || 'Impossible de modifier l’autorisation de la caméra.');
+    }
+  };
 
   // Bouton retour Android : ferme le scanner (même comportement qu'avant).
   useEffect(() => {
@@ -152,14 +210,20 @@ function ScannerOverlay({ onClose, onScan, permissionGranted, requestPermission 
               <HugeiconsIcon icon={QrCodeIcon} size={42} color="#fff" />
               <Text style={styles.permissionTitle}>Accès à la caméra requis</Text>
               <Text style={styles.permissionText}>
-                Autorisez la caméra pour scanner le QR d’une invitation SharePix.
+                {permissionAction === 'settings'
+                  ? 'L’accès a été refusé. Ouvrez les réglages de SharePix et autorisez la caméra pour scanner cette invitation.'
+                  : 'Autorisez la caméra pour scanner le QR d’une invitation SharePix.'}
               </Text>
+              {error ? <Text style={styles.permissionError}>{error}</Text> : null}
               <TouchableOpacity
                 style={styles.permissionButton}
-                onPress={() => requestPermission()}
+                onPress={handlePermissionAction}
                 activeOpacity={0.85}
+                accessibilityRole="button"
               >
-                <Text style={styles.permissionButtonText}>Autoriser la caméra</Text>
+                <Text style={styles.permissionButtonText}>
+                  {permissionAction === 'settings' ? 'Ouvrir les réglages' : 'Autoriser la caméra'}
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -234,4 +298,5 @@ const styles = StyleSheet.create({
     borderRadius: 24,
   },
   permissionButtonText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  permissionError: { color: '#ffd0cc', fontSize: 13, marginTop: 12, textAlign: 'center' },
 });

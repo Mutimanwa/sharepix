@@ -195,7 +195,7 @@ export default function HomeScreen() {
     // Laisser le panneau se retirer avant de monter la caméra plein écran.
     setTimeout(async () => {
       try {
-        const opened = await scanner.openScanner({
+        await scanner.openScanner({
           onScan: (data) => {
             const inviteCode = extractInviteCode(data);
             if (!inviteCode) {
@@ -206,9 +206,6 @@ export default function HomeScreen() {
             return true;
           },
         });
-        if (!opened) {
-          Alert.alert('Caméra indisponible', "Autorisez l'accès à la caméra pour scanner un QR.");
-        }
       } catch (error) {
         Alert.alert('Scanner indisponible', error?.message || 'Impossible d’ouvrir la caméra.');
       }
