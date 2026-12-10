@@ -31,7 +31,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Autoriser SharePix à utiliser la caméra pour scanner un album",
+          "cameraPermission": "Autoriser SharePix à utiliser la caméra pour scanner un QR code d’invitation.",
           "microphonePermission": false,
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
